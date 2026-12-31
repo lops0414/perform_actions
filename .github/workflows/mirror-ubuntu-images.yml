@@ -36,18 +36,18 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ secrets.GHCR_USERNAME }}
-          password: ${{ secrets.GHCR_PAT }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Mirror Ubuntu images to GHCR
         env:
-          GHCR_USER: ${{ secrets.GHCR_USERNAME }}
+          GHCR_OWNER: ${{ github.repository_owner }}
           UBUNTU_VERSIONS: ${{ inputs.versions }}
         run: |
           set -euo pipefail
 
           # GHCR 仓库路径要求全小写
-          OWNER="${GHCR_USER,,}"
+          OWNER="${GHCR_OWNER,,}"
           read -r -a VERSIONS <<< "${UBUNTU_VERSIONS}"
 
           {
@@ -88,12 +88,12 @@ jobs:
       - name: Test pull all Ubuntu images
         if: inputs.verify_pull
         env:
-          GHCR_USER: ${{ secrets.GHCR_USERNAME }}
+          GHCR_OWNER: ${{ github.repository_owner }}
           UBUNTU_VERSIONS: ${{ inputs.versions }}
         run: |
           set -euo pipefail
 
-          OWNER="${GHCR_USER,,}"
+          OWNER="${GHCR_OWNER,,}"
           read -r -a VERSIONS <<< "${UBUNTU_VERSIONS}"
 
           for VER in "${VERSIONS[@]}"; do
