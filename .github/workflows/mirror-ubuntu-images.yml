@@ -1,0 +1,108 @@
+# .github/workflows/mirror-ubuntu-images.yml
+name: Store Docker Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: '要同步的 Ubuntu 版本列表（空格分隔）'
+        required: false
+        default: '22.04 22.10 23.04 23.10 24.04 24.10 25.04 25.10 26.04 26.10'
+        type: string
+      verify_pull:
+        description: '同步后执行实际 docker pull 拉取验证'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ secrets.GHCR_USERNAME }}
+          password: ${{ secrets.GHCR_PAT }}
+
+      - name: Mirror Ubuntu images to GHCR
+        env:
+          GHCR_USER: ${{ secrets.GHCR_USERNAME }}
+          UBUNTU_VERSIONS: ${{ inputs.versions }}
+        run: |
+          set -euo pipefail
+
+          # GHCR 仓库路径要求全小写
+          OWNER="${GHCR_USER,,}"
+          read -r -a VERSIONS <<< "${UBUNTU_VERSIONS}"
+
+          {
+            echo "## Ubuntu 镜像同步结果"
+            echo ""
+            echo "| 版本 | 目标镜像 | 状态 |"
+            echo "| --- | --- | --- |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          for VER in "${VERSIONS[@]}"; do
+            SOURCE="docker.io/library/ubuntu:${VER}"
+            TARGET="ghcr.io/${OWNER}/ubuntu:${VER}"
+
+            echo "::group::同步 Ubuntu ${VER}"
+            echo "Source: ${SOURCE}"
+            echo "Target: ${TARGET}"
+
+            # 跨仓库直拷多架构 Manifest，失败自动重试
+            for ATTEMPT in 1 2 3; do
+              if docker buildx imagetools create --tag "${TARGET}" "${SOURCE}"; then
+                break
+              fi
+              if [ "${ATTEMPT}" -eq 3 ]; then
+                echo "::error::同步失败: ${TARGET}"
+                exit 1
+              fi
+              echo "第 ${ATTEMPT} 次同步失败，5 秒后重试..."
+              sleep 5
+            done
+
+            # 校验远端多架构 Manifest 列表
+            docker buildx imagetools inspect "${TARGET}"
+            echo "✅ 已同步: ${TARGET}"
+            echo "| \`${VER}\` | \`${TARGET}\` | ✅ 成功 |" >> "${GITHUB_STEP_SUMMARY}"
+            echo "::endgroup::"
+          done
+
+      - name: Test pull all Ubuntu images
+        if: inputs.verify_pull
+        env:
+          GHCR_USER: ${{ secrets.GHCR_USERNAME }}
+          UBUNTU_VERSIONS: ${{ inputs.versions }}
+        run: |
+          set -euo pipefail
+
+          OWNER="${GHCR_USER,,}"
+          read -r -a VERSIONS <<< "${UBUNTU_VERSIONS}"
+
+          for VER in "${VERSIONS[@]}"; do
+            TARGET="ghcr.io/${OWNER}/ubuntu:${VER}"
+
+            echo "::group::拉取验证 Ubuntu ${VER}"
+            docker pull "${TARGET}"
+            # 验证完立即清理，避免多版本累积占满 Runner 磁盘
+            docker rmi "${TARGET}"
+            echo "✅ 拉取验证通过: ${TARGET}"
+            echo "::endgroup::"
+          done
